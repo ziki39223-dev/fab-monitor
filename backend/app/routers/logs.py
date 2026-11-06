@@ -14,7 +14,7 @@ router = APIRouter(prefix="/logs", tags=["logs"])
 async def list_logs(
     level: str | None = Query(None, description="Filter by log level"),
     service_id: int | None = Query(None, description="Filter by service"),
-    limit: int = Query(100, le=500),
+    limit: int = Query(100, ge=1, le=500),
     db: AsyncSession = Depends(get_db),
 ):
     query = (

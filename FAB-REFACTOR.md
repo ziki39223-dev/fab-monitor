@@ -47,6 +47,11 @@
 
 `cd backend && .venv\Scripts\python.exe -m pytest tests -q` → `tests/test_fab.py` 覆盖设备状态、阈值告警、告警去重、四步闭环、工单流转、CMDB CRUD、巡检 SOP 报告生成。
 
+## 文档
+
+- 架构设计（总体架构、状态机、告警时序、ER 图、SOP 报告生成流程）：[docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md)
+- 运维与演练 SOP（启动巡检、模拟越限、告警闭环、宕机告警、报告归档、CMDB 维护）：[docs/SOP.md](./docs/SOP.md)
+
 ## 命中 JD
 
 长鑫自动化系统运维原话：「动环监控、巡检自动化、CMDB、SOP 与故障处理手册」。

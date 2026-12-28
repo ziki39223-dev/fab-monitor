@@ -11,6 +11,7 @@ _TMP_DB = Path(tempfile.gettempdir()) / "devflow_test.db"
 if _TMP_DB.exists():
     _TMP_DB.unlink()
 os.environ["DATABASE_URL"] = f"sqlite+aiosqlite:///{_TMP_DB.as_posix()}"
+os.environ.setdefault("FAB_SIM_INTERVAL", "0")  # 测试时关闭动环后台模拟
 
 from fastapi.testclient import TestClient  # noqa: E402
 

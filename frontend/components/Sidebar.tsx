@@ -1,6 +1,6 @@
 "use client";
 
-import { Activity, Boxes, Bell, FileText, Rocket, Server, LayoutDashboard } from "lucide-react";
+import { Activity, Boxes, Bell, FileText, Factory, Rocket, Server, LayoutDashboard } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 
@@ -11,6 +11,7 @@ const nav = [
   { href: "/logs", label: "日志中心", icon: FileText },
   { href: "/alerts", label: "告警管理", icon: Bell },
   { href: "/containers", label: "容器监控", icon: Boxes },
+  { href: "/fab", label: "厂务动环", icon: Factory },
 ];
 
 export function Sidebar() {

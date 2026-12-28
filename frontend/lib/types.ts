@@ -129,3 +129,109 @@ export interface SystemMetrics {
   network_sent: number;
   network_recv: number;
 }
+
+// ── Fab 厂务动环与设备监控（fab-monitor 分支新增） ──────────────
+
+export interface FabEquipment {
+  id: number;
+  equipment_code: string;
+  name: string;
+  equipment_type: string;
+  area: string;
+  state: "RUN" | "IDLE" | "DOWN" | "PM";
+  vendor: string | null;
+  model: string | null;
+  last_state_change: string;
+  created_at: string;
+}
+
+export interface FabMetric {
+  id: number;
+  device_code: string;
+  metric: string;
+  value: number;
+  unit: string;
+  collected_at: string;
+}
+
+export interface FabAlarm {
+  id: number;
+  alarm_no: string;
+  device_code: string;
+  metric: string;
+  title: string;
+  message: string;
+  value: number | null;
+  threshold_min: number | null;
+  threshold_max: number | null;
+  severity: string;
+  status: "ACTIVE" | "ACKNOWLEDGED" | "DISPATCHED" | "RESOLVED" | "REVIEWED";
+  acknowledged_by: string | null;
+  acknowledged_at: string | null;
+  dispatched_to: string | null;
+  dispatched_at: string | null;
+  work_order_id: number | null;
+  resolution: string | null;
+  resolved_by: string | null;
+  resolved_at: string | null;
+  reviewed_by: string | null;
+  review_note: string | null;
+  reviewed_at: string | null;
+  created_at: string;
+}
+
+export interface FabWorkOrder {
+  id: number;
+  order_no: string;
+  alarm_id: number | null;
+  title: string;
+  device_code: string | null;
+  assignee: string;
+  priority: string;
+  status: "OPEN" | "IN_PROGRESS" | "DONE";
+  description: string | null;
+  resolution: string | null;
+  created_at: string;
+  updated_at: string;
+  closed_at: string | null;
+}
+
+export interface FabAsset {
+  id: number;
+  asset_code: string;
+  name: string;
+  asset_type: string;
+  vendor: string | null;
+  model: string | null;
+  location: string | null;
+  owner: string | null;
+  ip_address: string | null;
+  status: string;
+  purchase_date: string | null;
+  remark: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface InspectionReport {
+  id: number;
+  report_no: string;
+  title: string;
+  shift: string;
+  inspector: string;
+  summary: string;
+  content: string;
+  created_at: string;
+}
+
+export interface FabOverview {
+  equipment_total: number;
+  equipment_states: Record<string, number>;
+  open_alarms: number;
+  critical_open_alarms: number;
+  open_work_orders: number;
+  asset_total: number;
+  assets_by_type: Record<string, number>;
+  latest_metrics: FabMetric[];
+  last_report: InspectionReport | null;
+}

@@ -6,6 +6,13 @@ import type {
   DashboardStats,
   Deployment,
   DeploymentCreateInput,
+  FabAlarm,
+  FabAsset,
+  FabEquipment,
+  FabMetric,
+  FabOverview,
+  FabWorkOrder,
+  InspectionReport,
   LogEntry,
   RecentActivity,
   Service,
@@ -90,6 +97,57 @@ export const api = {
       { method: "POST" }
     ),
   systemMetrics: () => request<SystemMetrics>("/api/containers/system-metrics"),
+
+  // ── Fab 厂务动环与设备监控 ─────────────────────────────
+  fabOverview: () => request<FabOverview>("/api/fab/overview"),
+  fabEquipment: () => request<FabEquipment[]>("/api/fab/equipment"),
+  changeEquipmentState: (id: number, state: FabEquipment["state"]) =>
+    request<FabEquipment>(`/api/fab/equipment/${id}/state`, {
+      method: "PATCH",
+      body: JSON.stringify({ state }),
+    }),
+  fabAlarms: (params?: { status?: string; device_code?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.status) qs.set("status", params.status);
+    if (params?.device_code) qs.set("device_code", params.device_code);
+    const q = qs.toString();
+    return request<FabAlarm[]>(`/api/fab/alarms${q ? `?${q}` : ""}`);
+  },
+  fabAckAlarm: (id: number, operator = "运维值班") =>
+    request<FabAlarm>(`/api/fab/alarms/${id}/ack`, {
+      method: "POST",
+      body: JSON.stringify({ operator }),
+    }),
+  fabDispatchAlarm: (id: number, assignee: string, priority = "MEDIUM") =>
+    request<FabAlarm>(`/api/fab/alarms/${id}/dispatch`, {
+      method: "POST",
+      body: JSON.stringify({ assignee, priority }),
+    }),
+  fabResolveAlarm: (id: number, resolution: string, operator = "运维值班") =>
+    request<FabAlarm>(`/api/fab/alarms/${id}/resolve`, {
+      method: "POST",
+      body: JSON.stringify({ resolution, operator }),
+    }),
+  fabReviewAlarm: (id: number, review_note: string, reviewer = "运维主管") =>
+    request<FabAlarm>(`/api/fab/alarms/${id}/review`, {
+      method: "POST",
+      body: JSON.stringify({ review_note, reviewer }),
+    }),
+  fabWorkOrders: (status?: string) =>
+    request<FabWorkOrder[]>(`/api/fab/work-orders${status ? `?status=${status}` : ""}`),
+  fabAssets: () => request<FabAsset[]>("/api/fab/assets"),
+  fabMetrics: (limit = 50) => request<FabMetric[]>(`/api/fab/metrics?limit=${limit}`),
+  fabSimulateMetrics: (injectBreach = false) =>
+    request<{ simulated: boolean; count: number }>("/api/fab/simulate/metrics", {
+      method: "POST",
+      body: JSON.stringify({ inject_breach: injectBreach }),
+    }),
+  generateInspection: (inspector = "运维值班", shift = "白班") =>
+    request<InspectionReport>("/api/fab/inspections/generate", {
+      method: "POST",
+      body: JSON.stringify({ inspector, shift }),
+    }),
+  fabInspections: () => request<InspectionReport[]>("/api/fab/inspections"),
 };
 
 export { API_BASE };

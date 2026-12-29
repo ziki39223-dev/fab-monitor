@@ -7,7 +7,20 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.core.config import settings
 from app.core.database import init_db
-from app.routers import alerts, containers, dashboard, deployments, logs, services, websocket
+from app.routers import (
+    alerts,
+    containers,
+    dashboard,
+    deployments,
+    fab_alarms,
+    fab_assets,
+    fab_equipment,
+    fab_inspections,
+    logs,
+    services,
+    websocket,
+)
+from app.services.fab_service import FabSimulator
 from app.services.ws_manager import ws_manager
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
@@ -22,9 +35,15 @@ async def lifespan(app: FastAPI):
     logger.info("Database initialized with seed data")
     await ws_manager.start_periodic_updates()
     logger.info("WebSocket metrics streaming started")
-    yield
-    await ws_manager.stop_periodic_updates()
-    logger.info("Shutting down %s", settings.APP_NAME)
+    fab_simulator = FabSimulator(float(settings.FAB_SIM_INTERVAL))
+    await fab_simulator.start()
+    logger.info("Fab environment simulator started (interval=%ss)", settings.FAB_SIM_INTERVAL)
+    try:
+        yield
+    finally:
+        await fab_simulator.stop()
+        await ws_manager.stop_periodic_updates()
+        logger.info("Shutting down %s", settings.APP_NAME)
 
 
 app = FastAPI(
@@ -50,6 +69,10 @@ app.include_router(deployments.router, prefix="/api")
 app.include_router(logs.router, prefix="/api")
 app.include_router(alerts.router, prefix="/api")
 app.include_router(containers.router, prefix="/api")
+app.include_router(fab_equipment.router, prefix="/api")
+app.include_router(fab_alarms.router, prefix="/api")
+app.include_router(fab_assets.router, prefix="/api")
+app.include_router(fab_inspections.router, prefix="/api")
 app.include_router(websocket.router)
 
 

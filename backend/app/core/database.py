@@ -112,3 +112,89 @@ async def _seed_data(session: AsyncSession) -> None:
               status="resolved"),
     ]
     session.add_all(alerts)
+
+    await _seed_fab_data(session)
+
+
+async def _seed_fab_data(session: AsyncSession) -> None:
+    """Insert Fab facility monitoring seed data (simulated, not real production)."""
+    from datetime import datetime, timezone
+
+    from app.models.models import (
+        EnvMetric,
+        FabAlarm,
+        FabAsset,
+        FabEquipment,
+        ThresholdRule,
+    )
+    from app.services.fab_service import DEFAULT_THRESHOLD_RULES
+
+    session.add_all([
+        FabEquipment(equipment_code="LITH-01", name="光刻机 1 号", equipment_type="LITHO",
+                     area="FAB1", state="RUN", vendor="ASML", model="NXE-SIM"),
+        FabEquipment(equipment_code="ETCH-01", name="刻蚀机 1 号", equipment_type="ETCH",
+                     area="FAB1", state="RUN", vendor="Lam", model="Kiyo-SIM"),
+        FabEquipment(equipment_code="ETCH-02", name="刻蚀机 2 号", equipment_type="ETCH",
+                     area="FAB1", state="IDLE", vendor="Lam", model="Kiyo-SIM"),
+        FabEquipment(equipment_code="CVD-01", name="薄膜沉积 1 号", equipment_type="CVD",
+                     area="FAB1", state="RUN", vendor="AMAT", model="Producer-SIM"),
+        FabEquipment(equipment_code="CMP-01", name="CMP 抛光机 1 号", equipment_type="CMP",
+                     area="FAB2", state="PM", vendor="Ebara", model="F-REX-SIM"),
+    ])
+
+    for rule in DEFAULT_THRESHOLD_RULES:
+        session.add(ThresholdRule(**rule))
+
+    session.add_all([
+        FabAsset(asset_code="EQ-LITH-01", name="光刻机 1 号", asset_type="EQUIPMENT",
+                 vendor="ASML", model="NXE-SIM", location="FAB1-光刻区", owner="设备工程",
+                 ip_address="10.10.1.11", status="IN_USE", purchase_date="2023-06-01"),
+        FabAsset(asset_code="EQ-ETCH-01", name="刻蚀机 1 号", asset_type="EQUIPMENT",
+                 vendor="Lam", model="Kiyo-SIM", location="FAB1-刻蚀区", owner="设备工程",
+                 ip_address="10.10.1.21", status="IN_USE", purchase_date="2023-06-01"),
+        FabAsset(asset_code="SRV-MES-01", name="MES 应用服务器", asset_type="SERVER",
+                 vendor="Dell", model="R760", location="机房 A-01 机柜", owner="IT 运维",
+                 ip_address="10.10.2.11", status="IN_USE", purchase_date="2023-03-15"),
+        FabAsset(asset_code="SRV-EAP-01", name="EAP 采集服务器", asset_type="SERVER",
+                 vendor="Dell", model="R760", location="机房 A-02 机柜", owner="IT 运维",
+                 ip_address="10.10.2.12", status="IN_USE", purchase_date="2023-03-15"),
+        FabAsset(asset_code="NET-FAB1-01", name="FAB1 核心交换机", asset_type="NETWORK",
+                 vendor="H3C", model="S6520", location="机房 A-网络机柜", owner="网络组",
+                 ip_address="10.10.0.1", status="IN_USE", purchase_date="2022-11-20"),
+        FabAsset(asset_code="ENV-CRAC-01", name="精密空调 1 号", asset_type="ENV",
+                 vendor="Vertiv", model="PEX-SIM", location="机房 A", owner="厂务",
+                 ip_address="10.10.3.11", status="IN_USE", purchase_date="2022-09-01"),
+        FabAsset(asset_code="ENV-UPS-01", name="UPS 电源 1 号", asset_type="ENV",
+                 vendor="APC", model="Symmetra-SIM", location="机房 A", owner="厂务",
+                 ip_address="10.10.3.12", status="IN_USE", purchase_date="2022-09-01"),
+    ])
+
+    session.add_all([
+        EnvMetric(device_code="TH-01", metric="temperature", value=22.4, unit="℃",
+                  collected_at=datetime(2026, 12, 28, 8, 0, tzinfo=timezone.utc)),
+        EnvMetric(device_code="TH-01", metric="humidity", value=46.0, unit="%RH",
+                  collected_at=datetime(2026, 12, 28, 8, 0, tzinfo=timezone.utc)),
+        EnvMetric(device_code="UPS-01", metric="load_percent", value=53.0, unit="%",
+                  collected_at=datetime(2026, 12, 28, 8, 0, tzinfo=timezone.utc)),
+        EnvMetric(device_code="UPS-01", metric="battery_voltage", value=219.5, unit="V",
+                  collected_at=datetime(2026, 12, 28, 8, 0, tzinfo=timezone.utc)),
+        EnvMetric(device_code="CRAC-01", metric="supply_temp", value=18.3, unit="℃",
+                  collected_at=datetime(2026, 12, 28, 8, 0, tzinfo=timezone.utc)),
+        EnvMetric(device_code="CRAC-01", metric="return_temp", value=25.4, unit="℃",
+                  collected_at=datetime(2026, 12, 28, 8, 0, tzinfo=timezone.utc)),
+    ])
+
+    # 一条示例未闭环告警，演示 确认→派单→解决→复盘 闭环
+    session.add(
+        FabAlarm(
+            alarm_no="ALM-SEED0001",
+            device_code="CRAC-01",
+            metric="return_temp",
+            title="CRAC-01 精密空调回风温度越限",
+            message="设备 CRAC-01 指标 精密空调回风温度(return_temp) 当前值 31.2℃（模拟样例数据），超出阈值 [-, 30.0]℃",
+            value=31.2,
+            threshold_max=30.0,
+            severity="warning",
+            status="ACTIVE",
+        )
+    )

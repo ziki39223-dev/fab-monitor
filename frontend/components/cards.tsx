@@ -53,6 +53,18 @@ export function StatusBadge({ status }: { status: string }) {
     warning: "bg-yellow-500/15 text-yellow-400",
     info: "bg-blue-500/15 text-blue-400",
     pending: "bg-gray-500/15 text-gray-400",
+    RUN: "bg-green-500/15 text-green-400",
+    IDLE: "bg-gray-500/15 text-gray-400",
+    DOWN: "bg-red-500/15 text-red-400",
+    PM: "bg-yellow-500/15 text-yellow-400",
+    ACTIVE: "bg-red-500/15 text-red-400",
+    ACKNOWLEDGED: "bg-yellow-500/15 text-yellow-400",
+    DISPATCHED: "bg-blue-500/15 text-blue-400",
+    RESOLVED: "bg-green-500/15 text-green-400",
+    REVIEWED: "bg-cyan-500/15 text-cyan-400",
+    OPEN: "bg-yellow-500/15 text-yellow-400",
+    IN_PROGRESS: "bg-blue-500/15 text-blue-400",
+    DONE: "bg-green-500/15 text-green-400",
   };
   const cls = map[status] || "bg-gray-500/15 text-gray-400";
   return <span className={clsx("badge", cls)}>{status}</span>;

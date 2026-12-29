@@ -24,6 +24,9 @@ class Settings(BaseSettings):
     # Monitoring
     MONITOR_INTERVAL: int = 10  # seconds between health checks
 
+    # Fab 动环模拟采集间隔（秒）；0 表示关闭后台模拟
+    FAB_SIM_INTERVAL: int = 15
+
     class Config:
         env_file = ".env"
 

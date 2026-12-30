@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { Activity, AlertTriangle, ClipboardList, Factory, Gauge, RefreshCw } from "lucide-react";
+import { Activity, AlertTriangle, Bell, ClipboardList, Clock, Factory, Gauge, RefreshCw } from "lucide-react";
 import { api } from "@/lib/api";
 import { Sidebar } from "@/components/Sidebar";
 import { StatCard, StatusBadge } from "@/components/cards";
@@ -10,6 +10,7 @@ import type {
   FabAsset,
   FabEquipment,
   FabMetric,
+  FabNotification,
   FabOverview,
   FabWorkOrder,
   InspectionReport,
@@ -42,6 +43,7 @@ export default function FabPage() {
   const [orders, setOrders] = useState<FabWorkOrder[]>([]);
   const [assets, setAssets] = useState<FabAsset[]>([]);
   const [metrics, setMetrics] = useState<FabMetric[]>([]);
+  const [notifications, setNotifications] = useState<FabNotification[]>([]);
   const [report, setReport] = useState<InspectionReport | null>(null);
   const [loading, setLoading] = useState(true);
   const [message, setMessage] = useState("");
@@ -50,13 +52,14 @@ export default function FabPage() {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [ov, eq, al, wo, as, mt] = await Promise.all([
+      const [ov, eq, al, wo, as, mt, nf] = await Promise.all([
         api.fabOverview(),
         api.fabEquipment(),
         api.fabAlarms({ status: statusFilter || undefined }),
         api.fabWorkOrders(),
         api.fabAssets(),
         api.fabMetrics(12),
+        api.fabNotifications({ limit: 8 }),
       ]);
       setOverview(ov);
       setEquipment(eq);
@@ -64,6 +67,7 @@ export default function FabPage() {
       setOrders(wo);
       setAssets(as);
       setMetrics(mt);
+      setNotifications(nf);
       if (ov.last_report) setReport(ov.last_report);
     } catch (e) {
       console.error(e);
@@ -118,6 +122,20 @@ export default function FabPage() {
     runAction(() => api.fabReviewAlarm(alarm.id, note), `告警 ${alarm.alarm_no} 已复盘闭环`);
   }
 
+  async function handleSlaScan() {
+    try {
+      const res = await api.fabSlaScan();
+      setMessage(
+        res.count > 0
+          ? `SLA 扫描完成：${res.count} 条超时未确认告警已升级为 critical`
+          : "SLA 扫描完成：无超时未确认告警"
+      );
+      await load();
+    } catch (e) {
+      setMessage(`SLA 扫描失败：${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+
   async function handleGenerateReport() {
     try {
       const rep = await api.generateInspection("运维值班", "白班");
@@ -145,6 +163,9 @@ export default function FabPage() {
             </p>
           </div>
           <div className="flex items-center gap-2">
+            <button className="btn btn-ghost flex items-center gap-1" onClick={handleSlaScan}>
+              <Clock size={14} /> SLA 扫描
+            </button>
             <button
               className="btn btn-ghost flex items-center gap-1"
               onClick={() => runAction(() => api.fabSimulateMetrics(false), "已生成一轮模拟动环采样")}
@@ -279,6 +300,7 @@ export default function FabPage() {
                     <span className="font-semibold text-white">{a.title}</span>
                     <StatusBadge status={a.severity} />
                     <StatusBadge status={a.status} />
+                    {a.escalated && <span className="badge bg-red-500/20 text-red-300">SLA 超时升级</span>}
                   </div>
                   <p className="text-sm text-gray-400 mt-1">{a.message}</p>
                   <p className="text-xs text-gray-500 mt-1">
@@ -308,6 +330,34 @@ export default function FabPage() {
               </div>
             ))}
             {alarms.length === 0 && !loading && <p className="text-gray-500 text-sm">暂无告警</p>}
+          </div>
+        </section>
+
+        {/* 通知记录 */}
+        <section className="card mb-6">
+          <h2 className="font-semibold text-white mb-3 flex items-center gap-2">
+            <Bell size={16} className="text-df-primary" /> 告警通知记录（Webhook · 未配置时 SKIPPED）
+          </h2>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+            {notifications.map((n) => (
+              <div key={n.id} className="bg-df-bg rounded-lg px-3 py-2 text-sm">
+                <div className="flex items-center justify-between">
+                  <span className="text-white">
+                    {n.alarm_no || "-"} · {n.event_type}
+                  </span>
+                  <StatusBadge
+                    status={n.status === "SUCCESS" ? "success" : n.status === "FAILED" ? "failed" : "unknown"}
+                  />
+                </div>
+                <div className="text-xs text-gray-500 mt-1">
+                  {n.status} · 尝试 {n.attempts} 次 · HTTP {n.response_code ?? "-"} ·{" "}
+                  {n.error || n.target || "未配置 webhook"}
+                </div>
+              </div>
+            ))}
+            {notifications.length === 0 && !loading && (
+              <p className="text-gray-500 text-sm">暂无通知记录</p>
+            )}
           </div>
         </section>
 

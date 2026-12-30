@@ -18,6 +18,10 @@
 - [x] **巡检 SOP 报告**：`POST /api/fab/inspections/generate` 按设备状态 / 动环指标 / 未闭环告警 / CMDB 自动生成 Markdown SOP 报告
 - [x] **CMDB 资产台账**：`FabAsset` 增删改查、编号唯一校验、按类型/状态筛选
 - [x] **前端页面**：`/fab`（侧栏「厂务动环」），设备状态切换、动环指标、告警闭环操作、工单、巡检 SOP 预览、CMDB 台账
+- [x] **告警通知中心（M6）**：`FabNotification` 通知记录表 + Webhook 推送（`FAB_WEBHOOK_URL`，未配置记 SKIPPED，失败重试 1 次）；告警创建与 SLA 升级触发通知；`GET /api/fab/notifications`
+- [x] **SLA 自动升级（M6）**：`FAB_ACK_SLA_MINUTES` 超时未确认的 ACTIVE 告警升级为 critical（`escalated/escalated_at`，幂等不重复升级），写 ERROR 日志并通知；`POST /api/fab/alarms/sla/scan` + 后台定时 `FabSlaScanner`（`FAB_SLA_SCAN_INTERVAL`）
+- [x] **动环趋势聚合（M6）**：`GET /api/fab/metrics/trend?device_code=&metric=&hours=&bucket=5min|15min|hour` 返回 avg/min/max/count 分桶与阈值线
+- [x] **前端增强（M6）**：`/fab` 增加「SLA 扫描」按钮、告警「SLA 超时升级」标记、告警通知记录区块
 
 ## 新增 API（均在 `/api/fab` 前缀下）
 
@@ -42,10 +46,13 @@
 | POST | `/inspections/generate` `{inspector, shift, title?}` | 生成巡检 SOP 报告 |
 | GET | `/inspections`；GET `/inspections/{id}` | 巡检报告列表 / 详情 |
 | GET | `/overview` | 总览聚合（状态分布、未闭环告警、工单、资产、最新动环、最新报告） |
+| POST | `/alarms/sla/scan` | SLA 扫描：超时未确认的 ACTIVE 告警升级 critical（幂等） |
+| GET | `/notifications` `?alarm_id=&status=&limit=` | 告警通知记录（SUCCESS / FAILED / SKIPPED） |
+| GET | `/metrics/trend` `?device_code=&metric=&hours=&bucket=` | 动环趋势聚合（5min / 15min / hour 分桶） |
 
 ## 测试
 
-`cd backend && .venv\Scripts\python.exe -m pytest tests -q` → `tests/test_fab.py` 覆盖设备状态、阈值告警、告警去重、四步闭环、工单流转、CMDB CRUD、巡检 SOP 报告生成。
+`cd backend && .venv\Scripts\python.exe -m pytest tests -q` → 13 passed；`tests/test_fab.py` 覆盖设备状态、阈值告警、告警去重、四步闭环、工单流转、CMDB CRUD、巡检 SOP 报告生成，以及 M6 的 SLA 自动升级（幂等）、通知记录（SKIPPED / SUCCESS / 重试 FAILED）、趋势聚合与非法 bucket 校验。
 
 ## 文档
 

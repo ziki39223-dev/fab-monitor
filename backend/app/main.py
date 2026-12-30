@@ -20,7 +20,7 @@ from app.routers import (
     services,
     websocket,
 )
-from app.services.fab_service import FabSimulator
+from app.services.fab_service import FabSimulator, FabSlaScanner
 from app.services.ws_manager import ws_manager
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
@@ -38,9 +38,17 @@ async def lifespan(app: FastAPI):
     fab_simulator = FabSimulator(float(settings.FAB_SIM_INTERVAL))
     await fab_simulator.start()
     logger.info("Fab environment simulator started (interval=%ss)", settings.FAB_SIM_INTERVAL)
+    fab_sla_scanner = FabSlaScanner(float(settings.FAB_SLA_SCAN_INTERVAL))
+    await fab_sla_scanner.start()
+    logger.info(
+        "Fab SLA scanner started (interval=%ss, ack_sla=%smin)",
+        settings.FAB_SLA_SCAN_INTERVAL,
+        settings.FAB_ACK_SLA_MINUTES,
+    )
     try:
         yield
     finally:
+        await fab_sla_scanner.stop()
         await fab_simulator.stop()
         await ws_manager.stop_periodic_updates()
         logger.info("Shutting down %s", settings.APP_NAME)

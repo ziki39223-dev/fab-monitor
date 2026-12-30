@@ -10,7 +10,9 @@ import type {
   FabAsset,
   FabEquipment,
   FabMetric,
+  FabNotification,
   FabOverview,
+  FabTrend,
   FabWorkOrder,
   InspectionReport,
   LogEntry,
@@ -148,6 +150,39 @@ export const api = {
       body: JSON.stringify({ inspector, shift }),
     }),
   fabInspections: () => request<InspectionReport[]>("/api/fab/inspections"),
+  fabSlaScan: () =>
+    request<{
+      scanned_at: string;
+      sla_minutes: number;
+      count: number;
+      escalated: Array<{
+        id: number;
+        alarm_no: string;
+        previous_severity: string;
+        severity: string;
+      }>;
+    }>("/api/fab/alarms/sla/scan", { method: "POST" }),
+  fabNotifications: (params?: { alarm_id?: number; status?: string; limit?: number }) => {
+    const qs = new URLSearchParams();
+    if (params?.alarm_id) qs.set("alarm_id", String(params.alarm_id));
+    if (params?.status) qs.set("status", params.status);
+    if (params?.limit) qs.set("limit", String(params.limit));
+    const q = qs.toString();
+    return request<FabNotification[]>(`/api/fab/notifications${q ? `?${q}` : ""}`);
+  },
+  fabMetricsTrend: (params: {
+    device_code?: string;
+    metric?: string;
+    hours?: number;
+    bucket?: "5min" | "15min" | "hour";
+  }) => {
+    const qs = new URLSearchParams();
+    if (params.device_code) qs.set("device_code", params.device_code);
+    if (params.metric) qs.set("metric", params.metric);
+    if (params.hours) qs.set("hours", String(params.hours));
+    if (params.bucket) qs.set("bucket", params.bucket);
+    return request<FabTrend>(`/api/fab/metrics/trend?${qs.toString()}`);
+  },
 };
 
 export { API_BASE };

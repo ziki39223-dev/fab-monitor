@@ -143,6 +143,8 @@ class FabAlarm(Base):
     threshold_max: Mapped[float | None] = mapped_column(Float, nullable=True)
     severity: Mapped[str] = mapped_column(String(20), default="warning")  # warning / critical
     status: Mapped[str] = mapped_column(String(20), default="ACTIVE")
+    escalated: Mapped[bool] = mapped_column(Boolean, default=False)
+    escalated_at: Mapped[datetime | None] = mapped_column(nullable=True)
     acknowledged_by: Mapped[str | None] = mapped_column(String(100), nullable=True)
     acknowledged_at: Mapped[datetime | None] = mapped_column(nullable=True)
     dispatched_to: Mapped[str | None] = mapped_column(String(100), nullable=True)
@@ -196,6 +198,25 @@ class FabAsset(Base):
     remark: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(default=_utcnow)
     updated_at: Mapped[datetime] = mapped_column(default=_utcnow, onupdate=_utcnow)
+
+
+class FabNotification(Base):
+    """告警通知记录：Webhook 推送结果（未配置 webhook 时记 SKIPPED）。"""
+
+    __tablename__ = "fab_notifications"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    alarm_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    alarm_no: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    event_type: Mapped[str] = mapped_column(String(30), default="ALARM_CREATED")  # ALARM_CREATED / SLA_ESCALATED
+    channel: Mapped[str] = mapped_column(String(20), default="webhook")
+    target: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    payload: Mapped[str] = mapped_column(Text, default="")
+    status: Mapped[str] = mapped_column(String(20), default="SKIPPED")  # SUCCESS / FAILED / SKIPPED
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    response_code: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(default=_utcnow)
 
 
 class InspectionReport(Base):

@@ -6,11 +6,12 @@ import logging
 import random
 import uuid
 from collections import defaultdict
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.models.models import (
     EnvMetric,
     FabAlarm,
@@ -21,6 +22,7 @@ from app.models.models import (
     LogEntry,
     ThresholdRule,
 )
+from app.services.fab_notify import notify_alarm
 
 logger = logging.getLogger(__name__)
 
@@ -109,6 +111,7 @@ async def evaluate_metric(
             )
         )
         await db.flush()
+        await notify_alarm(db, alarm, "ALARM_CREATED")
         return alarm
     return None
 
@@ -300,6 +303,178 @@ async def build_inspection_report(
     await db.flush()
     await db.refresh(report)
     return report
+
+
+BUCKET_SECONDS = {"5min": 300, "15min": 900, "hour": 3600}
+
+
+def _as_utc(value: datetime) -> datetime:
+    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value
+
+
+async def scan_sla_overdue(
+    db: AsyncSession,
+    ack_sla_minutes: int | None = None,
+    now: datetime | None = None,
+) -> list[dict]:
+    """SLA 扫描：ACTIVE 且超过确认时限仍未确认的告警升级为 critical，写日志并发送通知。
+
+    已升级告警（escalated=True）不会重复升级，保证幂等。
+    """
+    sla_minutes = settings.FAB_ACK_SLA_MINUTES if ack_sla_minutes is None else ack_sla_minutes
+    reference = now or now_utc()
+    cutoff = reference - timedelta(minutes=sla_minutes)
+    alarms = (
+        await db.execute(
+            select(FabAlarm).where(
+                FabAlarm.status == "ACTIVE", FabAlarm.escalated == False  # noqa: E712
+            )
+        )
+    ).scalars().all()
+    escalated: list[dict] = []
+    for alarm in alarms:
+        if alarm.created_at is None:
+            continue
+        created = _as_utc(alarm.created_at)
+        if created > cutoff:
+            continue
+        previous_severity = alarm.severity
+        alarm.escalated = True
+        alarm.escalated_at = reference
+        alarm.severity = "critical"
+        db.add(
+            LogEntry(
+                level="ERROR",
+                message=(
+                    f"告警 {alarm.alarm_no} 超过 {sla_minutes} 分钟未确认，"
+                    f"自动升级为 critical（原级别 {previous_severity}）"
+                ),
+                source="fab-sla",
+            )
+        )
+        await db.flush()
+        await notify_alarm(db, alarm, "SLA_ESCALATED")
+        escalated.append(
+            {
+                "id": alarm.id,
+                "alarm_no": alarm.alarm_no,
+                "device_code": alarm.device_code,
+                "title": alarm.title,
+                "previous_severity": previous_severity,
+                "severity": alarm.severity,
+                "created_at": created.isoformat(),
+                "escalated_at": reference.isoformat(),
+            }
+        )
+    return escalated
+
+
+async def build_metric_trend(
+    db: AsyncSession,
+    *,
+    device_code: str | None = None,
+    metric: str | None = None,
+    hours: int = 24,
+    bucket: str = "hour",
+) -> dict:
+    """动环指标趋势聚合：按时间分桶输出 avg/min/max/count 与对应阈值线。"""
+    if bucket not in BUCKET_SECONDS:
+        raise ValueError(f"不支持的 bucket：{bucket}，可选 {', '.join(BUCKET_SECONDS)}")
+    hours = max(1, min(hours, 168))
+    now = now_utc()
+    since = now - timedelta(hours=hours)
+    query = select(EnvMetric).order_by(EnvMetric.collected_at.asc(), EnvMetric.id.asc())
+    if device_code:
+        query = query.where(EnvMetric.device_code == device_code)
+    if metric:
+        query = query.where(EnvMetric.metric == metric)
+    rows = (await db.execute(query)).scalars().all()
+
+    step = BUCKET_SECONDS[bucket]
+    grouped: dict[int, list[float]] = {}
+    for row in rows:
+        collected = _as_utc(row.collected_at)
+        if collected < since:
+            continue
+        epoch = int(collected.timestamp())
+        key = epoch - (epoch % step)
+        grouped.setdefault(key, []).append(row.value)
+
+    buckets: list[dict] = []
+    for key in sorted(grouped):
+        values = grouped[key]
+        buckets.append(
+            {
+                "bucket_start": datetime.fromtimestamp(key, tz=timezone.utc).isoformat(),
+                "count": len(values),
+                "avg": round(sum(values) / len(values), 2),
+                "min": round(min(values), 2),
+                "max": round(max(values), 2),
+            }
+        )
+
+    threshold_query = select(ThresholdRule).where(
+        ThresholdRule.enabled == True  # noqa: E712
+    )
+    if metric:
+        threshold_query = threshold_query.where(ThresholdRule.metric == metric)
+    rules = (await db.execute(threshold_query)).scalars().all()
+    return {
+        "device_code": device_code,
+        "metric": metric,
+        "hours": hours,
+        "bucket": bucket,
+        "since": since.isoformat(),
+        "sample_count": sum(len(v) for v in grouped.values()),
+        "thresholds": [
+            {
+                "metric": r.metric,
+                "label": r.label,
+                "min_value": r.min_value,
+                "max_value": r.max_value,
+                "severity": r.severity,
+            }
+            for r in rules
+        ],
+        "buckets": buckets,
+    }
+
+
+class FabSlaScanner:
+    """后台定时执行 SLA 扫描（告警超时未确认自动升级）。"""
+
+    def __init__(self, interval: float) -> None:
+        self.interval = interval
+        self._task: asyncio.Task | None = None
+
+    async def start(self) -> None:
+        if self.interval <= 0:
+            return
+        self._task = asyncio.create_task(self._run(), name="fab-sla-scanner")
+
+    async def stop(self) -> None:
+        if self._task is not None:
+            self._task.cancel()
+            try:
+                await self._task
+            except (asyncio.CancelledError, Exception):
+                pass
+            self._task = None
+
+    async def _run(self) -> None:
+        from app.core.database import async_session
+
+        try:
+            while True:
+                await asyncio.sleep(self.interval)
+                try:
+                    async with async_session() as session:
+                        await scan_sla_overdue(session)
+                        await session.commit()
+                except Exception:
+                    logger.exception("Fab SLA 扫描失败")
+        except asyncio.CancelledError:
+            raise
 
 
 class FabSimulator:

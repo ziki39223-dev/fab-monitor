@@ -121,6 +121,8 @@ class FabAlarmResponse(BaseModel):
     threshold_max: float | None
     severity: str
     status: str
+    escalated: bool = False
+    escalated_at: datetime | None = None
     acknowledged_by: str | None
     acknowledged_at: datetime | None
     dispatched_to: str | None
@@ -132,6 +134,23 @@ class FabAlarmResponse(BaseModel):
     reviewed_by: str | None
     review_note: str | None
     reviewed_at: datetime | None
+    created_at: datetime
+
+
+class FabNotificationResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    alarm_id: int | None
+    alarm_no: str | None
+    event_type: str
+    channel: str
+    target: str | None
+    payload: str
+    status: str
+    attempts: int
+    response_code: int | None
+    error: str | None
     created_at: datetime
 
 

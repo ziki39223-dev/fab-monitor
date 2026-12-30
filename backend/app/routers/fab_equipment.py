@@ -17,7 +17,8 @@ from app.schemas.fab_schemas import (
     ThresholdRuleCreate,
     ThresholdRuleResponse,
 )
-from app.services.fab_service import gen_no, simulate_metrics
+from app.services.fab_notify import notify_alarm
+from app.services.fab_service import build_metric_trend, gen_no, simulate_metrics
 
 router = APIRouter(prefix="/fab", tags=["fab-equipment"])
 
@@ -77,17 +78,18 @@ async def change_equipment_state(
         )
     )
     if data.state == "DOWN":
-        db.add(
-            FabAlarm(
-                alarm_no=gen_no("ALM"),
-                device_code=equipment.equipment_code,
-                metric="equipment_state",
-                title=f"设备 {equipment.equipment_code} 宕机（DOWN）",
-                message=f"设备 {equipment.equipment_code}（{equipment.name}）状态由 {previous} 变为 DOWN，请立即排查。",
-                severity="critical",
-                status="ACTIVE",
-            )
+        alarm = FabAlarm(
+            alarm_no=gen_no("ALM"),
+            device_code=equipment.equipment_code,
+            metric="equipment_state",
+            title=f"设备 {equipment.equipment_code} 宕机（DOWN）",
+            message=f"设备 {equipment.equipment_code}（{equipment.name}）状态由 {previous} 变为 DOWN，请立即排查。",
+            severity="critical",
+            status="ACTIVE",
         )
+        db.add(alarm)
+        await db.flush()
+        await notify_alarm(db, alarm, "ALARM_CREATED")
     await db.flush()
     await db.refresh(equipment)
     return equipment
@@ -128,6 +130,23 @@ async def ingest_metric_api(data: MetricIngest, db: AsyncSession = Depends(get_d
         "metric": MetricResponse.model_validate(record).model_dump(mode="json"),
         "alarm": await _build_alarm_response(alarm) if alarm is not None else None,
     }
+
+
+@router.get("/metrics/trend")
+async def metric_trend(
+    device_code: str | None = None,
+    metric: str | None = None,
+    hours: int = Query(24, ge=1, le=168),
+    bucket: str = Query("hour", description="5min / 15min / hour"),
+    db: AsyncSession = Depends(get_db),
+):
+    """动环指标趋势聚合：按时间分桶返回 avg/min/max/count 与阈值线。"""
+    try:
+        return await build_metric_trend(
+            db, device_code=device_code, metric=metric, hours=hours, bucket=bucket
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
 
 # ── Thresholds ───────────────────────────────────────────

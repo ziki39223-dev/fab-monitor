@@ -5,22 +5,24 @@
 """
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.core.database import get_db
-from app.models.models import FabAlarm, FabWorkOrder
+from app.models.models import FabAlarm, FabNotification, FabWorkOrder
 from app.schemas.fab_schemas import (
     AlarmAckRequest,
     AlarmDispatchRequest,
     AlarmResolveRequest,
     AlarmReviewRequest,
     FabAlarmResponse,
+    FabNotificationResponse,
     WorkOrderResponse,
     WorkOrderUpdate,
 )
-from app.services.fab_service import gen_no
+from app.services.fab_service import gen_no, scan_sla_overdue
 
 router = APIRouter(prefix="/fab", tags=["fab-alarms"])
 
@@ -36,6 +38,36 @@ async def _get_alarm(db: AsyncSession, alarm_id: int) -> FabAlarm:
     if alarm is None:
         raise HTTPException(status_code=404, detail="告警不存在")
     return alarm
+
+
+# ── SLA 自动升级与通知记录 ────────────────────────────────
+@router.post("/alarms/sla/scan")
+async def scan_sla_alarms(db: AsyncSession = Depends(get_db)):
+    """扫描超过确认 SLA 仍未确认的 ACTIVE 告警：升级为 critical、写日志并发送通知。"""
+    escalated = await scan_sla_overdue(db)
+    return {
+        "scanned_at": _now().isoformat(),
+        "sla_minutes": settings.FAB_ACK_SLA_MINUTES,
+        "count": len(escalated),
+        "escalated": escalated,
+    }
+
+
+@router.get("/notifications", response_model=list[FabNotificationResponse])
+async def list_notifications(
+    alarm_id: int | None = None,
+    status: str | None = None,
+    limit: int = Query(100, ge=1, le=500),
+    db: AsyncSession = Depends(get_db),
+):
+    query = select(FabNotification).order_by(
+        FabNotification.created_at.desc(), FabNotification.id.desc()
+    )
+    if alarm_id is not None:
+        query = query.where(FabNotification.alarm_id == alarm_id)
+    if status:
+        query = query.where(FabNotification.status == status)
+    return (await db.execute(query.limit(limit))).scalars().all()
 
 
 @router.get("/alarms", response_model=list[FabAlarmResponse])

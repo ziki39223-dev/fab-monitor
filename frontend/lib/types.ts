@@ -166,6 +166,8 @@ export interface FabAlarm {
   threshold_max: number | null;
   severity: string;
   status: "ACTIVE" | "ACKNOWLEDGED" | "DISPATCHED" | "RESOLVED" | "REVIEWED";
+  escalated: boolean;
+  escalated_at: string | null;
   acknowledged_by: string | null;
   acknowledged_at: string | null;
   dispatched_to: string | null;
@@ -234,4 +236,44 @@ export interface FabOverview {
   assets_by_type: Record<string, number>;
   latest_metrics: FabMetric[];
   last_report: InspectionReport | null;
+}
+
+export interface FabNotification {
+  id: number;
+  alarm_id: number | null;
+  alarm_no: string | null;
+  event_type: string;
+  channel: string;
+  target: string | null;
+  payload: string;
+  status: "SUCCESS" | "FAILED" | "SKIPPED";
+  attempts: number;
+  response_code: number | null;
+  error: string | null;
+  created_at: string;
+}
+
+export interface FabTrendBucket {
+  bucket_start: string;
+  count: number;
+  avg: number;
+  min: number;
+  max: number;
+}
+
+export interface FabTrend {
+  device_code: string | null;
+  metric: string | null;
+  hours: number;
+  bucket: string;
+  since: string;
+  sample_count: number;
+  thresholds: Array<{
+    metric: string;
+    label: string;
+    min_value: number | null;
+    max_value: number | null;
+    severity: string;
+  }>;
+  buckets: FabTrendBucket[];
 }

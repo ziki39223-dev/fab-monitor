@@ -11,6 +11,9 @@ if _TMP_DB.exists():
     _TMP_DB.unlink()
 os.environ["DATABASE_URL"] = f"sqlite+aiosqlite:///{_TMP_DB.as_posix()}"
 os.environ["FAB_SIM_INTERVAL"] = "0"
+os.environ["FAB_SLA_SCAN_INTERVAL"] = "0"  # 测试中手动触发 SLA 扫描
+os.environ["FAB_ACK_SLA_MINUTES"] = "0"  # 任何 ACTIVE 告警立即视为超时，便于确定性断言
+os.environ["FAB_WEBHOOK_URL"] = ""  # 默认未配置 webhook，通知记录为 SKIPPED
 
 from fastapi.testclient import TestClient  # noqa: E402
 
@@ -224,3 +227,112 @@ def test_inspection_report_generation():
         overview = client.get("/api/fab/overview").json()
         assert overview["last_report"] is not None
         assert overview["last_report"]["id"] == report["id"]
+
+
+def test_sla_auto_escalation_and_notifications():
+    with TestClient(app) as client:
+        # humidity 规则为 warning 级别，便于验证 SLA 升级到 critical
+        resp = client.post(
+            "/api/fab/metrics",
+            json={"device_code": "SLA-01", "metric": "humidity", "value": 72.0, "unit": "%RH"},
+        )
+        assert resp.status_code == 201
+        alarm = resp.json()["alarm"]
+        assert alarm is not None
+        assert alarm["severity"] == "warning"
+        assert alarm["escalated"] is False
+        alarm_id = alarm["id"]
+
+        # 创建告警时即记录通知（未配置 webhook -> SKIPPED）
+        notifs = client.get("/api/fab/notifications", params={"alarm_id": alarm_id}).json()
+        assert len(notifs) == 1
+        assert notifs[0]["event_type"] == "ALARM_CREATED"
+        assert notifs[0]["status"] == "SKIPPED"
+
+        # SLA 扫描：FAB_ACK_SLA_MINUTES=0，超时未确认的 ACTIVE 告警升级
+        scan = client.post("/api/fab/alarms/sla/scan").json()
+        assert scan["sla_minutes"] == 0
+        by_no = {item["alarm_no"]: item for item in scan["escalated"]}
+        assert alarm["alarm_no"] in by_no
+        assert by_no[alarm["alarm_no"]]["previous_severity"] == "warning"
+        assert by_no[alarm["alarm_no"]]["severity"] == "critical"
+
+        alarms = client.get("/api/fab/alarms", params={"device_code": "SLA-01"}).json()
+        target = next(a for a in alarms if a["id"] == alarm_id)
+        assert target["escalated"] is True
+        assert target["escalated_at"] is not None
+        assert target["severity"] == "critical"
+
+        # 已升级告警不重复升级（幂等）
+        again = client.post("/api/fab/alarms/sla/scan").json()
+        assert again["count"] == 0
+
+        # 升级同时触发 SLA_ESCALATED 通知记录
+        notifs = client.get("/api/fab/notifications", params={"alarm_id": alarm_id}).json()
+        assert {n["event_type"] for n in notifs} == {"ALARM_CREATED", "SLA_ESCALATED"}
+
+
+def test_webhook_notification_success_and_retry_failure(monkeypatch):
+    from app.core.config import settings
+    from app.services import fab_notify
+
+    calls = []
+
+    async def ok_send(url, payload, timeout=3.0):
+        calls.append((url, payload))
+        return 200, None
+
+    monkeypatch.setattr(settings, "FAB_WEBHOOK_URL", "http://notify.local/fab-hook")
+    monkeypatch.setattr(fab_notify, "send_webhook", ok_send)
+    with TestClient(app) as client:
+        resp = client.post(
+            "/api/fab/metrics",
+            json={"device_code": "HOOK-01", "metric": "humidity", "value": 71.0, "unit": "%RH"},
+        )
+        alarm = resp.json()["alarm"]
+        assert alarm is not None
+        notifs = client.get("/api/fab/notifications", params={"alarm_id": alarm["id"]}).json()
+        assert notifs[0]["status"] == "SUCCESS"
+        assert notifs[0]["attempts"] == 1
+        assert notifs[0]["response_code"] == 200
+        assert calls and calls[0][1]["event"] == "ALARM_CREATED"
+        assert calls[0][0] == "http://notify.local/fab-hook"
+
+        async def fail_send(url, payload, timeout=3.0):
+            return 500, "HTTP 500"
+
+        monkeypatch.setattr(fab_notify, "send_webhook", fail_send)
+        resp = client.post(
+            "/api/fab/metrics",
+            json={"device_code": "HOOK-02", "metric": "humidity", "value": 73.0, "unit": "%RH"},
+        )
+        alarm2 = resp.json()["alarm"]
+        assert alarm2 is not None
+        notifs2 = client.get("/api/fab/notifications", params={"alarm_id": alarm2["id"]}).json()
+        assert notifs2[0]["status"] == "FAILED"
+        assert notifs2[0]["attempts"] == 2
+        assert notifs2[0]["response_code"] == 500
+
+
+def test_metrics_trend_aggregation():
+    with TestClient(app) as client:
+        sim = client.post("/api/fab/simulate/metrics", json={"inject_breach": False})
+        assert sim.status_code == 200
+
+        resp = client.get(
+            "/api/fab/metrics/trend",
+            params={"device_code": "TH-01", "metric": "temperature", "hours": 1, "bucket": "5min"},
+        )
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["bucket"] == "5min"
+        assert body["sample_count"] >= 1
+        assert body["buckets"] and body["buckets"][-1]["count"] >= 1
+        bucket = body["buckets"][-1]
+        assert bucket["min"] <= bucket["avg"] <= bucket["max"]
+        assert len(body["thresholds"]) == 1
+        assert body["thresholds"][0]["metric"] == "temperature"
+
+        bad = client.get("/api/fab/metrics/trend", params={"bucket": "day"})
+        assert bad.status_code == 400
+        assert "不支持的 bucket" in bad.json()["detail"]

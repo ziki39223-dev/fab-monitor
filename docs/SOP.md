@@ -17,7 +17,7 @@ npm run dev
 
 - 后端 API 文档：http://localhost:8000/docs
 - 前端入口：http://localhost:3000/ → 侧栏「厂务动环」进入 `/fab`
-- 关键配置：`FAB_SIM_INTERVAL`（默认 15 秒；设为 `0` 关闭后台模拟）
+- 关键配置：`FAB_SIM_INTERVAL`（默认 15 秒；`0` 关闭后台模拟）、`FAB_WEBHOOK_URL`（告警通知 Webhook，空则通知记录 `SKIPPED`）、`FAB_WEBHOOK_TIMEOUT`（默认 3 秒）、`FAB_ACK_SLA_MINUTES`（默认 15 分钟）、`FAB_SLA_SCAN_INTERVAL`（默认 60 秒，`0` 关闭后台扫描）
 
 ---
 
@@ -157,7 +157,56 @@ flowchart LR
 
 ---
 
-## SOP-07 值班检查清单与交接
+## SOP-07 SLA 超时升级、告警通知与动环趋势（M6）
+
+**目标**：确认超时未确认告警能自动升级、通知记录可追溯、动环趋势可查询。
+
+1. 手动触发 SLA 扫描（页面右上「SLA 扫描」按钮或接口）：
+   ```powershell
+   curl.exe -X POST http://localhost:8000/api/fab/alarms/sla/scan
+   ```
+   **预期**：返回 `{"scanned_at":..., "sla_minutes":15, "count":N, "escalated":[...]}`；被升级告警满足：
+   - `escalated=true`、`escalated_at` 非空、`severity="critical"`；
+   - 原级别与升级说明写入 `logs`（`level=ERROR`、`source=fab-sla`，可在日志中心查看）；
+   - 同时生成一条 `event_type="SLA_ESCALATED"` 的通知记录。
+2. 再次执行扫描：`count=0`（已升级告警幂等，不重复升级/不重复通知）。
+3. 查询通知记录：
+   ```powershell
+   curl.exe -s "http://localhost:8000/api/fab/notifications?status=SKIPPED&limit=10"
+   curl.exe -s "http://localhost:8000/api/fab/notifications?alarm_id=1"
+   ```
+   **预期**：
+   - 未配置 `FAB_WEBHOOK_URL` 时：`status="SKIPPED"`、`attempts=0`、`error` 提示未配置；
+   - 配置 webhook 后成功：`status="SUCCESS"`、`attempts=1`、`response_code=200`；
+   - 接收端异常：重试 1 次，仍失败则 `status="FAILED"`、`attempts=2`、记录 `response_code` 与 `error`。
+   - 通知失败**不会**影响告警本身入库与闭环。
+4. 动环趋势查询：
+   ```powershell
+   curl.exe -s "http://localhost:8000/api/fab/metrics/trend?device_code=TH-01&metric=temperature&hours=24&bucket=hour"
+   ```
+   **预期**：返回 `buckets`（每桶 `bucket_start/count/avg/min/max`）、`thresholds`（阈值线）、`sample_count`；`bucket` 仅允许 `5min / 15min / hour`，其他值返回 400；`hours` 范围 1~168。
+5. 配置说明（启动前设置环境变量或写入 `backend/.env`）：
+   ```env
+   FAB_WEBHOOK_URL=http://localhost:9000/hook
+   FAB_WEBHOOK_TIMEOUT=3
+   FAB_ACK_SLA_MINUTES=15
+   FAB_SLA_SCAN_INTERVAL=60
+   ```
+
+### 异常排查对照
+
+| 现象 | 优先检查 | 处置 |
+|---|---|---|
+| 扫描返回 `count=0`，但存在未确认告警 | 告警 `created_at` 是否超过 `FAB_ACK_SLA_MINUTES`；告警是否已 `escalated=true`；状态是否仍为 `ACTIVE` | 调整 SLA 分钟数（演练可设 `0` 立即超时）；已确认/已派单的告警不参与 SLA；已升级不重复 |
+| 所有通知记录都是 `SKIPPED` | 服务启动时是否加载了 `FAB_WEBHOOK_URL` | 配置后在 `backend/.env` 或环境变量中设置并重启服务 |
+| 通知记录 `FAILED` 且 `response_code` 为空 | 网络不可达、DNS/防火墙、超时 `FAB_WEBHOOK_TIMEOUT` | 用 `curl -X POST <url> -d '{}'` 验证接收端；检查超时与重试；确认告警本身已入库 |
+| 通知记录 `FAILED` 且 `response_code=4xx/5xx` | 接收端鉴权/契约不匹配 | 核对 payload 字段（`event/alarm_no/device_code/title/severity/message`）与接收端要求 |
+| 趋势接口 `buckets` 为空 | `hours` 窗口过短、`device_code/metric` 过滤过严、采样时间不在窗口内 | 放宽 `hours`（≤168）或先触发一次「模拟采集」再查；确认 `bucket` 合法 |
+| 400 `不支持的 bucket` | 传入非法分桶 | 改为 `5min` / `15min` / `hour` |
+
+---
+
+## SOP-08 值班检查清单与交接
 
 ### 每班检查清单
 
@@ -165,6 +214,8 @@ flowchart LR
 - [ ] 动环最新采样齐全（6 个点位），无越限或已建告警
 - [ ] 所有 `DOWN` 设备已生成告警并进入闭环流程
 - [ ] 所有未闭环告警状态明确（确认人 / 处理人 / 处理措施）
+- [ ] 已执行一次 SLA 扫描（或确认后台扫描已启用），超时未确认告警已升级并标记
+- [ ] 通知记录已核对（SKIPPED / SUCCESS / FAILED 原因清晰，无持续 FAILED）
 - [ ] 进行中工单已更新进度，关闭工单已填写 resolution
 - [ ] 本班次巡检 SOP 报告已生成并归档（`RPT-xxxxxxxx`）
 - [ ] CMDB 新增/变更资产已登记，owner 与位置字段完整

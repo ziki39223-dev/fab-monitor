@@ -14,7 +14,10 @@
 | 派单工单 | `FabWorkOrder` | 派单自动建单，告警解决联动关单；工单 `OPEN→IN_PROGRESS→DONE` |
 | CMDB 资产台账 | `FabAsset`、`routers/fab_assets.py` | 资产编号唯一；类型 EQUIPMENT/SERVER/NETWORK/ENV |
 | 巡检 SOP 报告 | `InspectionReport`、`services/fab_service.py::build_inspection_report` | 自动汇总设备状态/动环指标/未闭环告警/工单/CMDB 为 Markdown |
-| 前端页面 | `frontend/app/fab/page.tsx`、`components/Sidebar.tsx` | 侧栏「厂务动环」：状态、指标、告警闭环、工单、SOP 预览、CMDB |
+| 告警通知中心（M6） | `FabNotification`、`services/fab_notify.py::notify_alarm` | 告警创建与 SLA 升级时 Webhook 推送；未配置记 `SKIPPED`，失败重试 1 次并记录 `FAILED` |
+| SLA 自动升级（M6） | `FabAlarm.escalated/escalated_at`、`services/fab_service.py::scan_sla_overdue`、`FabSlaScanner` | 超过 `FAB_ACK_SLA_MINUTES` 未确认的 ACTIVE 告警升级为 critical（幂等），写 ERROR 日志并通知 |
+| 动环趋势聚合（M6） | `services/fab_service.py::build_metric_trend`、`GET /api/fab/metrics/trend` | 按 5min/15min/hour 分桶输出 avg/min/max/count，并附带阈值线 |
+| 前端页面 | `frontend/app/fab/page.tsx`、`components/Sidebar.tsx` | 侧栏「厂务动环」：状态、指标、告警闭环、SLA 扫描、通知记录、工单、SOP 预览、CMDB |
 
 原有 DevOps 能力（服务健康检查、部署回滚、日志中心、系统告警、容器 WebSocket 指标）保留不动。
 
@@ -32,8 +35,10 @@ flowchart LR
         R2["routers/fab_alarms.py"]
         R3["routers/fab_assets.py"]
         R4["routers/fab_inspections.py"]
-        SVC["services/fab_service.py<br/>evaluate_metric / ingest_metric / simulate_metrics / build_inspection_report"]
+        SVC["services/fab_service.py<br/>evaluate_metric / ingest_metric / simulate_metrics / build_inspection_report<br/>scan_sla_overdue / build_metric_trend"]
         SIM["FabSimulator 后台任务"]
+        SLA["FabSlaScanner 后台任务"]
+        NOTIFY["services/fab_notify.py<br/>notify_alarm / send_webhook"]
         ORM["SQLAlchemy 2.0 Async"]
         LEGACY["原有 routers: services / deployments / logs / alerts / dashboard / containers / websocket"]
     end
@@ -54,6 +59,10 @@ flowchart LR
     R4 --> ORM
     SVC --> ORM
     SIM -- "每 15s 生成一轮采样" --> SVC
+    SLA -- "每 FAB_SLA_SCAN_INTERVAL 扫描" --> SVC
+    SVC --> NOTIFY
+    NOTIFY -- "HTTP POST（失败重试 1 次）" --> HOOK["Webhook 接收端<br/>FAB_WEBHOOK_URL"]
+    NOTIFY --> ORM
     MOCK --> SVC
     ORM --> DB
     LEGACY --> ORM
@@ -76,10 +85,11 @@ flowchart TD
 
 | 文件 | 关键函数 / 类 |
 |---|---|
-| `backend/app/models/models.py` | `FabEquipment`、`EnvMetric`、`ThresholdRule`、`FabAlarm`、`FabWorkOrder`、`FabAsset`、`InspectionReport` |
-| `backend/app/schemas/fab_schemas.py` | 创建/更新/响应模型 + `EquipmentState`/`AlarmStatus`/`WorkOrderStatus` 等 Literal 约束 |
-| `backend/app/services/fab_service.py` | `ENV_SIM_DEVICES`（6 个模拟点位）、`DEFAULT_THRESHOLD_RULES`（6 条规则）、`evaluate_metric`、`ingest_metric`、`simulate_metrics`、`build_inspection_report`、`FabSimulator` |
-| `backend/app/routers/fab_*.py` | 4 个路由模块，统一 `/api/fab` 前缀 |
+| `backend/app/models/models.py` | `FabEquipment`、`EnvMetric`、`ThresholdRule`、`FabAlarm`（含 `escalated/escalated_at`）、`FabWorkOrder`、`FabAsset`、`FabNotification`、`InspectionReport` |
+| `backend/app/schemas/fab_schemas.py` | 创建/更新/响应模型 + `EquipmentState`/`AlarmStatus`/`WorkOrderStatus` 等 Literal 约束、`FabNotificationResponse` |
+| `backend/app/services/fab_service.py` | `ENV_SIM_DEVICES`（6 个模拟点位）、`DEFAULT_THRESHOLD_RULES`（6 条规则）、`evaluate_metric`、`ingest_metric`、`simulate_metrics`、`build_inspection_report`、`scan_sla_overdue`、`build_metric_trend`、`FabSimulator`、`FabSlaScanner` |
+| `backend/app/services/fab_notify.py` | `build_payload`、`send_webhook`、`notify_alarm`（SKIPPED / SUCCESS / FAILED 记录，失败重试 1 次） |
+| `backend/app/routers/fab_*.py` | 4 个路由模块，统一 `/api/fab` 前缀（M6 新增 SLA 扫描、通知列表、趋势聚合） |
 | `backend/app/core/database.py` | `_seed_fab_data` 写入示例设备/阈值/资产/动环采样/1 条 ACTIVE 示例告警 |
 
 ### 模拟动环点位
@@ -123,6 +133,12 @@ stateDiagram-v2
     RESOLVED --> REVIEWED: POST /alarms/{id}/review（复盘归档）
     REVIEWED --> [*]
     note right of ACKNOWLEDGED: 越级操作返回 409
+    note right of ACTIVE
+        超过 FAB_ACK_SLA_MINUTES 未确认：
+        escalated=true、severity=critical、
+        写 LogEntry(ERROR) 并发送 SLA_ESCALATED 通知
+        （幂等，不重复升级）
+    end note
 ```
 
 ### 4.3 派单工单
@@ -148,6 +164,41 @@ flowchart TD
     F -- 否 --> H["新建 FabAlarm(status=ACTIVE)<br/>title=设备 指标越限<br/>带 threshold_min/max 与 value"]
     H --> I["写 LogEntry：ERROR(critical) / WARN"]
     I --> J["返回 metric + alarm，前端刷新"]
+    H --> K["notify_alarm(ALARM_CREATED)<br/>写 FabNotification（SKIPPED/SUCCESS/FAILED）"]
+```
+
+### 5.1 SLA 自动升级与通知流程（M6）
+
+```mermaid
+flowchart TD
+    A["告警创建（evaluate_metric / 设备 DOWN）"] --> B["notify_alarm(ALARM_CREATED)"]
+    B --> C{"FAB_WEBHOOK_URL 已配置?"}
+    C -- 否 --> D["FabNotification(status=SKIPPED)<br/>error=未配置 FAB_WEBHOOK_URL"]
+    C -- 是 --> E["POST Webhook"]
+    E --> F{"2xx?"}
+    F -- 是 --> G["FabNotification(status=SUCCESS, attempts=1)"]
+    F -- 否 --> H["重试 1 次（最多 2 次尝试）"]
+    H --> I["仍失败 -> status=FAILED<br/>记录 response_code / error"]
+
+    J["POST /api/fab/alarms/sla/scan<br/>或 FabSlaScanner 定时任务"] --> K["查询 ACTIVE 且 escalated=false 的告警"]
+    K --> L{"created_at <= now - FAB_ACK_SLA_MINUTES?"}
+    L -- 否 --> M["跳过"]
+    L -- 是 --> N["escalated=true, escalated_at=now<br/>severity=critical（原级别写入日志）"]
+    N --> O["写 LogEntry(ERROR, source=fab-sla)"]
+    O --> P["notify_alarm(SLA_ESCALATED)"]
+    P --> Q["返回升级清单；已升级告警再次扫描不再处理（幂等）"]
+```
+
+### 5.2 动环趋势聚合（M6）
+
+```mermaid
+flowchart LR
+    A["GET /api/fab/metrics/trend<br/>device_code / metric / hours(1..168) / bucket"] --> B{"bucket 合法?"}
+    B -- 否 --> C["400 不支持的 bucket"]
+    B -- 是 --> D["按 collected_at 过滤 since=now-hours"]
+    D --> E["epoch 向下取整到桶宽<br/>5min=300s / 15min=900s / hour=3600s"]
+    E --> F["每桶输出 count / avg / min / max"]
+    F --> G["附带 ThresholdRule 阈值线<br/>与 sample_count / since"]
 ```
 
 ## 6. 告警处置时序
@@ -228,14 +279,30 @@ erDiagram
         float value
         float threshold_min
         float threshold_max
-        string severity
+        string severity "warning/critical"
         string status "ACTIVE..REVIEWED"
+        bool escalated "SLA 超时自动升级标记"
+        datetime escalated_at
         string acknowledged_by
         string dispatched_to
         int work_order_id "逻辑关联 FabWorkOrder.id"
         string resolution
         string reviewed_by
         string review_note
+    }
+    FAB_NOTIFICATION {
+        int id PK
+        int alarm_id "逻辑关联 FabAlarm.id"
+        string alarm_no
+        string event_type "ALARM_CREATED/SLA_ESCALATED"
+        string channel "webhook"
+        string target "Webhook URL"
+        string payload "JSON 请求体"
+        string status "SUCCESS/FAILED/SKIPPED"
+        int attempts
+        int response_code
+        string error
+        datetime created_at
     }
     FAB_WORK_ORDER {
         int id PK
@@ -304,20 +371,33 @@ flowchart LR
 | GET | `/api/fab/overview` | 总览：设备状态分布、未闭环/严重告警数、进行中工单数、资产统计、最新动环、最新报告 |
 | GET/POST/DELETE | `/api/fab/equipment`、`/equipment/{id}/state`、`/equipment/{id}` | 设备列表/新建/状态切换/删除 |
 | GET/POST | `/api/fab/metrics` | 动环采样列表 / 上报并评估阈值 |
+| GET | `/api/fab/metrics/trend` | 动环趋势聚合：`device_code`、`metric`、`hours`(1..168)、`bucket`(5min/15min/hour) → 分桶 avg/min/max/count + 阈值线；非法 bucket 400 |
 | GET/POST/DELETE | `/api/fab/thresholds`、`/thresholds/{id}` | 阈值规则 |
 | POST | `/api/fab/simulate/metrics` | 生成一轮模拟采样（`inject_breach=true` 强制首项越限） |
 | GET | `/api/fab/alarms` | 告警列表（status/severity/device_code 过滤） |
 | POST | `/api/fab/alarms/{id}/ack` / `dispatch` / `resolve` / `review` | 四步闭环 |
+| POST | `/api/fab/alarms/sla/scan` | SLA 扫描：超时未确认 ACTIVE 告警升级 critical（幂等），返回 `sla_minutes/count/escalated` |
+| GET | `/api/fab/notifications` | 告警通知记录（`alarm_id/status/limit` 过滤） |
 | GET/PATCH | `/api/fab/work-orders`、`/work-orders/{id}` | 工单列表 / 状态流转 |
 | GET/POST/PATCH/DELETE | `/api/fab/assets`、`/assets/{id}` | CMDB 资产台账 |
 | POST/GET | `/api/fab/inspections/generate`、`/inspections`、`/inspections/{id}` | 巡检 SOP 报告生成 / 查询 |
 
-配置：`FAB_SIM_INTERVAL`（默认 `15` 秒，`0` 关闭后台模拟），其余沿用 DevFlow 配置（`DATABASE_URL`、`CORS_ORIGINS` 等）。
+配置：
+
+| 环境变量 | 默认值 | 说明 |
+|---|---|---|
+| `FAB_SIM_INTERVAL` | `15` | 动环模拟采集间隔（秒），`0` 关闭 |
+| `FAB_WEBHOOK_URL` | 空 | 告警通知 Webhook 地址；为空时通知记录为 `SKIPPED` |
+| `FAB_WEBHOOK_TIMEOUT` | `3.0` | Webhook 单次请求超时（秒） |
+| `FAB_ACK_SLA_MINUTES` | `15` | 告警确认 SLA（分钟），`0` 表示立即视为超时（测试/演练用） |
+| `FAB_SLA_SCAN_INTERVAL` | `60` | 后台 SLA 扫描间隔（秒），`0` 关闭（仍可手动 `POST /api/fab/alarms/sla/scan`） |
+
+其余沿用 DevFlow 配置（`DATABASE_URL`、`CORS_ORIGINS` 等）。
 
 ## 10. 测试策略
 
-`backend/tests/test_fab.py` 覆盖：种子数据与总览结构、设备状态切换与 DOWN 自动告警、模拟越限触发告警、未闭环去重、告警四步闭环与非法流转 409、工单流转与联动关单、CMDB CRUD 与重复编号 409、巡检 SOP 报告生成与内容校验。
-运行：`cd backend && .\.venv\Scripts\python.exe -m pytest tests -q`（10 passed，含原 5 个冒烟测试）。
+`backend/tests/test_fab.py` 覆盖：种子数据与总览结构、设备状态切换与 DOWN 自动告警、模拟越限触发告警、未闭环去重、告警四步闭环与非法流转 409、工单流转与联动关单、CMDB CRUD 与重复编号 409、巡检 SOP 报告生成与内容校验；M6 新增 SLA 自动升级与幂等、通知记录（SKIPPED / SUCCESS / 重试 FAILED）、动环趋势聚合与非法 bucket 400。
+运行：`cd backend && .\.venv\Scripts\python.exe -m pytest tests -q`（13 passed，含原 5 个冒烟测试）。
 
 ## 11. 相关文档
 
